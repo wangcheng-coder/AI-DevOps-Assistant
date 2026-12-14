@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.16
+
+- 诊断结果增加 `rate_limit_clusters`：按 429 和 rate limit 归类日志里的限流说法。一条日志只计入最先匹配的一组。不改失败类别，也不执行日志里的命令。
+
 ## 0.1.15
 
 - 诊断结果增加 `disk_signals`：识别磁盘写满，包括 No space left on device、ENOSPC 和 disk full。这是规则命中，不改失败类别，也不执行日志里的命令。

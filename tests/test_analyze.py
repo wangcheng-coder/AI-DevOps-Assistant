@@ -2,7 +2,15 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from devops_assistant.analyze import analyze_log, disk_signals, flaky_clusters, repeated_error_lines, runtime_signals, tls_signals
+from devops_assistant.analyze import (
+    analyze_log,
+    disk_signals,
+    flaky_clusters,
+    rate_limit_clusters,
+    repeated_error_lines,
+    runtime_signals,
+    tls_signals,
+)
 from devops_assistant.api import create_app
 
 LOG = """
@@ -325,6 +333,64 @@ def test_api_returns_disk_signals(tmp_path):
     assert created.json()["report"]["primary"] == "unknown"
     assert created.json()["report"]["disk_signals"]["disk_full"] is True
     assert "disk full" in created.json()["report"]["disk_signals"]["evidence"][0]
+
+
+def test_rate_limit_clusters_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+HTTP 429 Too Many Requests
+HTTP 429 Too Many Requests
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 status 429
+rm -rf /
+rate limit exceeded
+Retry-After: 30
+retry the deployment
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["flaky_clusters"] == []
+    assert report["disk_signals"]["disk_full"] is False
+    clusters = {item["keyword"]: item for item in report["rate_limit_clusters"]}
+    assert list(clusters) == ["429", "rate-limit"]
+    assert clusters["429"]["count"] == 3
+    assert clusters["429"]["samples"][0] == "HTTP 429 Too Many Requests"
+    blob = "\n".join(line for item in report["rate_limit_clusters"] for line in item["samples"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "deployment" not in blob
+    bare = rate_limit_clusters("port 4290 is open\nretry the deployment\nAPI rate-limit exceeded\n")
+    assert bare == [{"keyword": "rate-limit", "count": 1, "samples": ["API rate-limit exceeded"]}]
+    mixed = analyze_log("FAILED tests/test_order.py::test_total\nHTTP 429 Too Many Requests\n")
+    assert mixed["primary"] == "test"
+    assert mixed["commands_executed"] is False
+    assert mixed["rate_limit_clusters"] == [
+        {"keyword": "429", "count": 1, "samples": ["HTTP 429 Too Many Requests"]}
+    ]
+    jenkins = analyze_log("Too Many Requests\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["rate_limit_clusters"] == [
+        {"keyword": "rate-limit", "count": 1, "samples": ["Too Many Requests"]}
+    ]
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["rate_limit_clusters"] == []
+    assert quiet["primary"] == "unknown"
+
+
+def test_api_returns_rate_limit_clusters(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "rate.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "status code 429\nstatus code 429\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["rate_limit_clusters"] == [
+        {"keyword": "429", "count": 2, "samples": ["status code 429"]}
+    ]
 
 
 def test_unknown_log_is_not_guessed():
