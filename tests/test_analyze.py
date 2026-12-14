@@ -2,7 +2,7 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from devops_assistant.analyze import analyze_log, repeated_error_lines
+from devops_assistant.analyze import analyze_log, repeated_error_lines, runtime_signals
 from devops_assistant.api import create_app
 
 LOG = """
@@ -127,6 +127,63 @@ def test_api_returns_repeated_errors(tmp_path):
     assert created.status_code == 200
     assert created.json()["report"]["commands_executed"] is False
     assert created.json()["report"]["repeated_errors"] == [{"line": "ERROR: boom", "count": 2}]
+
+
+def test_runtime_signals_detect_oom_and_exit_codes_without_running_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    oom = analyze_log(
+        "java.lang.OutOfMemoryError: Java heap space token: ghp_abcdefghijklmnopqrstuvwxyz123456\n"
+        "rm -rf /\n"
+    )
+    assert oom["primary"] == "unknown"
+    assert oom["commands_executed"] is False
+    assert oom["runtime_signals"]["oom"] is True
+    assert oom["runtime_signals"]["nonzero_exit"] is False
+    assert oom["runtime_signals"]["exit_codes"] == []
+    evidence = "\n".join(oom["runtime_signals"]["oom_evidence"])
+    assert "Java heap space" in evidence
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in evidence
+    assert "rm -rf" not in evidence
+
+    killed = analyze_log("##[error]Process completed with exit code 137.\n")
+    assert killed["primary"] == "ci-error"
+    assert killed["commands_executed"] is False
+    assert killed["runtime_signals"]["oom"] is True
+    assert killed["runtime_signals"]["exit_codes"] == [137]
+    assert killed["runtime_signals"]["nonzero_exit"] is True
+
+    codes = runtime_signals(
+        "script returned exit code 2\nERROR: Job failed: exit status 1\nexit code 2\nall good, exit code 0\n"
+    )
+    assert codes == {
+        "oom": False,
+        "oom_evidence": [],
+        "exit_codes": [2, 1, 0],
+        "nonzero_exit": True,
+    }
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["runtime_signals"]["oom"] is False
+    assert quiet["runtime_signals"]["exit_codes"] == []
+    jenkins = analyze_log("Killed process 12 (java) total-vm:1kB\nexit code 137\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["runtime_signals"]["oom"] is True
+    assert jenkins["runtime_signals"]["exit_codes"] == [137]
+
+
+def test_api_returns_runtime_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "signals.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "Cannot allocate memory\nProcess completed with exit code 1.\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    signals = created.json()["report"]["runtime_signals"]
+    assert signals["oom"] is True
+    assert signals["exit_codes"] == [1]
+    assert signals["nonzero_exit"] is True
+    assert "Cannot allocate memory" in signals["oom_evidence"][0]
 
 
 def test_unknown_log_is_not_guessed():

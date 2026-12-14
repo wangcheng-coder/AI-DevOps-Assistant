@@ -101,6 +101,38 @@ def _log_lines(log: str) -> list[str]:
     return lines
 
 
+OOM_RE = re.compile(
+    r"(?i)(?:OutOfMemoryError|Java heap space|oom-kill|Out of memory|Cannot allocate memory|Killed process\b)"
+)
+EXIT_RE = re.compile(
+    r"(?i)\b(?:exit(?:ed)?(?:\s+with)?\s+(?:code|status)|Process completed with exit code)\s*[:=]?\s*(\d+)\b"
+)
+
+
+def runtime_signals(log: str) -> dict:
+    """识别内存耗尽和非零退出码。只读日志，不执行里面的命令，也不把命中写成已验证根因。"""
+    oom_lines: list[str] = []
+    seen_oom: set[str] = set()
+    codes: list[int] = []
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        line_codes = [int(match.group(1)) for match in EXIT_RE.finditer(normalized)]
+        for number in line_codes:
+            if number not in codes and len(codes) < 8:
+                codes.append(number)
+        if OOM_RE.search(normalized) or 137 in line_codes:
+            key = normalized.casefold()
+            if key not in seen_oom and len(oom_lines) < 3:
+                seen_oom.add(key)
+                oom_lines.append(normalized)
+    return {
+        "oom": bool(oom_lines),
+        "oom_evidence": oom_lines,
+        "exit_codes": codes,
+        "nonzero_exit": any(code != 0 for code in codes),
+    }
+
+
 ERROR_LINE_RE = re.compile(
     r"(?i)("
     r"##\[error\]"
@@ -210,6 +242,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     redacted = redact(_clip(log))
     stage = failure_stage(redacted, provider)
     repeated = repeated_error_lines(log, error_limit)
+    signals = runtime_signals(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -226,6 +259,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "fingerprint": fingerprint(log),
             "failed_stage": stage,
             "repeated_errors": repeated,
+            "runtime_signals": signals,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -275,6 +309,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "fingerprint": fingerprint(log),
         "failed_stage": stage,
         "repeated_errors": repeated,
+        "runtime_signals": signals,
     }
 
 
