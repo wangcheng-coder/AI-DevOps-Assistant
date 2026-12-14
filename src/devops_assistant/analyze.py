@@ -230,6 +230,35 @@ def rate_limit_clusters(log: str) -> list[dict]:
     ]
 
 
+CONNECT_FAMILIES = (
+    ("ECONNREFUSED", re.compile(r"(?i)\bECONNREFUSED\b")),
+    ("connection-refused", re.compile(r"(?i)\bconnection[- ]?refused(?:error)?\b|\bactively refused\b")),
+)
+
+
+def connection_refused_clusters(log: str) -> list[dict]:
+    """把连接被拒绝归成几组。一条日志只计入最先匹配的一组。不执行命令，也不改失败类别。"""
+    counts = {name: 0 for name, _pattern in CONNECT_FAMILIES}
+    samples: dict[str, list[str]] = {name: [] for name, _pattern in CONNECT_FAMILIES}
+    seen = {name: set() for name, _pattern in CONNECT_FAMILIES}
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        for name, pattern in CONNECT_FAMILIES:
+            if not pattern.search(normalized):
+                continue
+            counts[name] += 1
+            key = normalized.casefold()
+            if key not in seen[name] and len(samples[name]) < 3:
+                seen[name].add(key)
+                samples[name].append(normalized)
+            break
+    return [
+        {"keyword": name, "count": counts[name], "samples": samples[name]}
+        for name, _pattern in CONNECT_FAMILIES
+        if counts[name]
+    ]
+
+
 def runtime_signals(log: str) -> dict:
     """识别内存耗尽和非零退出码。只读日志，不执行里面的命令，也不把命中写成已验证根因。"""
     oom_lines: list[str] = []
@@ -368,6 +397,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     tls = tls_signals(log)
     disk = disk_signals(log)
     limited = rate_limit_clusters(log)
+    refused = connection_refused_clusters(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -389,6 +419,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "tls_signals": tls,
             "disk_signals": disk,
             "rate_limit_clusters": limited,
+            "connection_refused_clusters": refused,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -443,6 +474,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "tls_signals": tls,
         "disk_signals": disk,
         "rate_limit_clusters": limited,
+        "connection_refused_clusters": refused,
     }
 
 

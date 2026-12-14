@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from devops_assistant.analyze import (
     analyze_log,
+    connection_refused_clusters,
     disk_signals,
     flaky_clusters,
     rate_limit_clusters,
@@ -390,6 +391,70 @@ def test_api_returns_rate_limit_clusters(tmp_path):
     assert created.json()["report"]["primary"] == "unknown"
     assert created.json()["report"]["rate_limit_clusters"] == [
         {"keyword": "429", "count": 2, "samples": ["status code 429"]}
+    ]
+
+
+def test_connection_refused_clusters_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+dial tcp 10.0.0.8:443: connect: connection refused
+dial tcp 10.0.0.8:443: connect: connection refused
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 connection refused
+rm -rf /
+connect ECONNREFUSED 127.0.0.1:5432
+java.net.ConnectException: ConnectionRefusedError
+No connection could be made because the target machine actively refused it
+Could not resolve host example.invalid
+Permission denied
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "network"
+    assert report["commands_executed"] is False
+    assert report["rate_limit_clusters"] == []
+    clusters = {item["keyword"]: item for item in report["connection_refused_clusters"]}
+    assert list(clusters) == ["ECONNREFUSED", "connection-refused"]
+    assert clusters["ECONNREFUSED"]["count"] == 1
+    assert clusters["connection-refused"]["count"] == 5
+    assert clusters["connection-refused"]["samples"][0] == "dial tcp 10.0.0.8:443: connect: connection refused"
+    blob = "\n".join(line for item in report["connection_refused_clusters"] for line in item["samples"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "resolve host" not in blob
+    assert "Permission denied" not in blob
+    bare = connection_refused_clusters(
+        "connection reset by peer\nrefused to merge\nCould not resolve host example.invalid\n"
+        "Error: connect ECONNREFUSED 127.0.0.1:9 (connection refused)\n"
+    )
+    assert bare == [{"keyword": "ECONNREFUSED", "count": 1, "samples": ["Error: connect ECONNREFUSED 127.0.0.1:9 (connection refused)"]}]
+    mixed = analyze_log("FAILED tests/test_order.py::test_total\nconnection refused\n")
+    assert mixed["primary"] == "test"
+    assert mixed["commands_executed"] is False
+    assert mixed["connection_refused_clusters"] == [
+        {"keyword": "connection-refused", "count": 1, "samples": ["connection refused"]}
+    ]
+    jenkins = analyze_log("actively refused\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["connection_refused_clusters"] == [
+        {"keyword": "connection-refused", "count": 1, "samples": ["actively refused"]}
+    ]
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["connection_refused_clusters"] == []
+    assert quiet["primary"] == "unknown"
+
+
+def test_api_returns_connection_refused_clusters(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "refused.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "connection refused\nconnection refused\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["connection_refused_clusters"] == [
+        {"keyword": "connection-refused", "count": 2, "samples": ["connection refused"]}
     ]
 
 
