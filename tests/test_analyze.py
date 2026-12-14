@@ -30,6 +30,7 @@ def test_log_is_redacted_and_commands_are_not_run(monkeypatch):
     assert report["files"][0] == {"path": "src/order/service.py", "line": 42}
     assert "tests/test_order.py::test_total" in report["tests"]
     assert any(item.startswith("rm -rf") for item in report["untrusted_commands"])
+    assert report["failed_stage"] == "pytest"
 
 
 def test_gitlab_job_log_is_classified_without_running_commands():
@@ -51,12 +52,37 @@ def test_python_traceback_file_is_recorded():
 def test_jenkins_stays_unsupported():
     report = analyze_log("Build step 'Execute shell' marked build as failure", "jenkins")
     assert report["primary"] == "unsupported"
+    assert report["failed_stage"] is None
+
+
+def test_failure_stage_names_the_step_and_does_not_run_commands():
+    after_group = analyze_log(
+        "##[group]Run actions/checkout@v4\n##[endgroup]\n"
+        "##[group]Run npm test\n##[endgroup]\n"
+        "##[error]Process completed with exit code 1.\n"
+    )
+    assert after_group["failed_stage"] == "npm test"
+    assert after_group["primary"] == "ci-error"
+    assert after_group["commands_executed"] is False
+    jenkins = """
+[Pipeline] { (Build)
+[Pipeline] { (Test)
+Stage "Deploy" skipped due to earlier failure
+Build step 'Execute shell' marked build as failure
+Finished: FAILURE
+"""
+    report = analyze_log(jenkins, "jenkins")
+    assert report["primary"] == "unsupported"
+    assert report["failed_stage"] == "Test"
+    assert report["commands_executed"] is False
+    assert report["suggestions"] == ["不要猜测根因。补充失败步骤的原始日志后再分析。"]
 
 
 def test_unknown_log_is_not_guessed():
     report = analyze_log("all checks completed\nno error marker")
     assert report["primary"] == "unknown"
     assert report["certainty"] == "unknown"
+    assert report["failed_stage"] is None
 
 
 def test_history_api(tmp_path):

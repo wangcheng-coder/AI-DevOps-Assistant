@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.10
+
+- 从 GitHub Actions 的 `##[group]` 和 Jenkins Pipeline 的 stage 里取出失败步骤名。Jenkins 日志仍然标成未支持，命令也不会执行。
+
 ## 0.1.9
 
 - 镜像地址改为当前 GitHub 账号 `wangcheng-coder`。发布工作流用仓库所有者生成 `ghcr.io/${{ github.repository_owner }}/ai-devops-assistant`。

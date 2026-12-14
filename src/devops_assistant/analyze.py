@@ -61,6 +61,85 @@ def _clip(text: str, limit: int = 200_000) -> str:
     return head + "\n...[日志已截断]...\n" + tail
 
 
+def _clean_stage(title: str) -> str:
+    title = title.strip()
+    if title.lower().startswith("run "):
+        title = title[4:].strip()
+    return title[:120]
+
+
+def _github_error(line: str) -> bool:
+    stripped = line.strip()
+    if "##[error]" in stripped or stripped.startswith("::error"):
+        return True
+    if stripped.startswith("FAILED "):
+        return True
+    if "There were test failures" in stripped:
+        return True
+    if "BUILD FAILURE" in stripped or "COMPILATION ERROR" in stripped:
+        return True
+    return "Process completed with exit code" in stripped
+
+
+def _jenkins_failure(line: str) -> bool:
+    lowered = line.lower()
+    return (
+        "marked build as failure" in lowered
+        or "finished: failure" in lowered
+        or line.startswith("ERROR:")
+        or "script returned exit code" in lowered
+    )
+
+
+def _log_lines(log: str) -> list[str]:
+    lines = []
+    for raw in log.splitlines():
+        line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+        line = re.sub(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+", "", line).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def failure_stage(log: str, provider: str) -> str | None:
+    """取出失败发生时最近的步骤名。Jenkins 只提取步骤，不把日志判成已支持的失败类型。"""
+    lines = _log_lines(log)
+    if provider == "github-actions":
+        stack: list[str] = []
+        last = None
+        for line in lines:
+            if "##[endgroup]" in line:
+                if stack:
+                    stack.pop()
+                continue
+            title = None
+            for marker in ("##[group]", "##[section]"):
+                if marker in line:
+                    title = line.split(marker, 1)[1]
+                    break
+            if title is not None:
+                name = _clean_stage(title)
+                if name:
+                    stack.append(name)
+                    last = name
+                continue
+            if _github_error(line) and (stack or last):
+                return stack[-1] if stack else last
+        return None
+    if provider == "jenkins":
+        current = None
+        for line in lines:
+            matched = re.search(r"\[Pipeline\]\s+\{\s+\(([^)]+)\)", line)
+            quoted = re.search(r'Stage\s+"([^"]+)"', line)
+            if matched or (quoted and "skipped" not in line.lower()):
+                current = (matched.group(1) if matched else quoted.group(1)).strip()[:120]
+                continue
+            if current and _jenkins_failure(line):
+                return current
+        return None
+    return None
+
+
 def fingerprint(log: str) -> str:
     """先脱敏，再去掉时间和提交号，得到可比较的失败指纹。"""
     lines = []
@@ -81,6 +160,8 @@ def fingerprint(log: str) -> str:
 
 
 def analyze_log(log: str, provider: str = "github-actions") -> dict:
+    redacted = redact(_clip(log))
+    stage = failure_stage(redacted, provider)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -93,10 +174,10 @@ def analyze_log(log: str, provider: str = "github-actions") -> dict:
             "untrusted_commands": [],
             "commands_executed": False,
             "suggestions": SUGGESTIONS["unknown"],
-            "redacted_log": redact(_clip(log)),
+            "redacted_log": redacted,
             "fingerprint": fingerprint(log),
+            "failed_stage": stage,
         }
-    redacted = redact(_clip(log))
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
     for name, severity, patterns in rules:
@@ -143,6 +224,7 @@ def analyze_log(log: str, provider: str = "github-actions") -> dict:
         "suggestions": SUGGESTIONS.get(primary["name"], SUGGESTIONS["unknown"]),
         "redacted_log": redacted,
         "fingerprint": fingerprint(log),
+        "failed_stage": stage,
     }
 
 

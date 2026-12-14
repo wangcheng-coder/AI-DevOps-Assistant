@@ -13,7 +13,7 @@
 
 ## 限制
 
-- 解析 GitHub Actions 和 GitLab CI 日志。Jenkins 仍返回未支持。GitLab 令牌 `glpat-` 会脱敏。分析过程不执行日志里的命令。
+- 解析 GitHub Actions 和 GitLab CI 日志。Jenkins 仍返回未支持，但会从 Pipeline stage 里取出失败步骤名。GitHub Actions 的失败步骤来自错误出现前最近的 `##[group]`。GitLab 令牌 `glpat-` 会脱敏。分析过程不执行日志里的命令。
 - 规则命中不是已经验证的根因。
 - 没有仓库授权，不会主动拉取 Actions 日志。
 
