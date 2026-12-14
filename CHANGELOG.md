@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.22
+
+- 诊断结果增加 `kafka_lag_clusters`：按 consumer lag 和 records lag / max lag 归类消费滞后。一条日志只计入最先匹配的一组。不改失败类别，也不执行日志里的命令。
+
 ## 0.1.21
 
 - 诊断结果增加 `npm_peer_clusters`：按 ERESOLVE 和 peer dependency（含 npm ERR! peer）归类对等依赖冲突。一条日志只计入最先匹配的一组。不改失败类别，也不执行日志里的命令。

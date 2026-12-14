@@ -8,6 +8,7 @@ from devops_assistant.analyze import (
     disk_signals,
     dns_clusters,
     permission_signals,
+    kafka_lag_clusters,
     npm_peer_clusters,
     segfault_signals,
     flaky_clusters,
@@ -692,6 +693,64 @@ def test_api_returns_npm_peer_clusters(tmp_path):
     assert created.json()["report"]["primary"] == "unknown"
     assert created.json()["report"]["npm_peer_clusters"] == [
         {"keyword": "ERESOLVE", "count": 2, "samples": ["npm ERR! code ERESOLVE"]}
+    ]
+
+
+def test_kafka_lag_clusters_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+consumer lag is 5000
+consumer lag is 5000
+records-lag-max = 1200
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 consumer-lag group orders
+rm -rf /
+max lag 40
+network lag is normal
+connect ECONNREFUSED 127.0.0.1:9092
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "network"
+    assert report["commands_executed"] is False
+    assert report["npm_peer_clusters"] == []
+    clusters = {item["keyword"]: item for item in report["kafka_lag_clusters"]}
+    assert list(clusters) == ["consumer-lag", "records-lag"]
+    assert clusters["consumer-lag"]["count"] == 3
+    assert clusters["records-lag"]["count"] == 2
+    assert clusters["consumer-lag"]["samples"][0] == "consumer lag is 5000"
+    blob = "\n".join(line for item in report["kafka_lag_clusters"] for line in item["samples"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "network lag" not in blob
+    assert "ECONNREFUSED" not in blob
+    bare = kafka_lag_clusters("lagging behind\nrecords lag = 3\n")
+    assert bare == [{"keyword": "records-lag", "count": 1, "samples": ["records lag = 3"]}]
+    mixed = analyze_log("FAILED tests/test_order.py::test_total\nconsumer lag is 1\n")
+    assert mixed["primary"] == "test"
+    assert mixed["commands_executed"] is False
+    assert mixed["kafka_lag_clusters"] == [
+        {"keyword": "consumer-lag", "count": 1, "samples": ["consumer lag is 1"]}
+    ]
+    jenkins = analyze_log("max-lag 9\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["kafka_lag_clusters"] == [{"keyword": "records-lag", "count": 1, "samples": ["max-lag 9"]}]
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["kafka_lag_clusters"] == []
+    assert quiet["primary"] == "unknown"
+
+
+def test_api_returns_kafka_lag_clusters(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "kafka.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "consumer lag is 2\nconsumer lag is 2\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["kafka_lag_clusters"] == [
+        {"keyword": "consumer-lag", "count": 2, "samples": ["consumer lag is 2"]}
     ]
 
 
