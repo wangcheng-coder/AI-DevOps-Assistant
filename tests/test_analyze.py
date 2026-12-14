@@ -12,6 +12,7 @@ from devops_assistant.analyze import (
     redis_oom_signals,
     elasticsearch_circuit_signals,
     grpc_unavailable_signals,
+    docker_oom_signals,
     npm_peer_clusters,
     segfault_signals,
     flaky_clusters,
@@ -858,6 +859,55 @@ Service Unavailable
     assert jenkins["primary"] == "unsupported"
     assert jenkins["grpc_unavailable_signals"]["grpc_unavailable"] is True
     assert jenkins["commands_executed"] is False
+
+
+def test_docker_oom_signals_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+State: OOMKilled
+State: OOMKilled
+token ghp_abcdefghijklmnopqrstuvwxyz123456 container reason OOMKilled
+rm -rf /
+Java heap space
+used memory > maxmemory
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["docker_oom_signals"]["docker_oom"] is True
+    assert len(report["docker_oom_signals"]["evidence"]) == 2
+    blob = "\n".join(report["docker_oom_signals"]["evidence"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "Java heap space" not in blob
+    assert "maxmemory" not in blob
+    heap = analyze_log("java.lang.OutOfMemoryError: Java heap space\n")
+    assert heap["docker_oom_signals"] == {"docker_oom": False, "evidence": []}
+    assert heap["runtime_signals"]["oom"] is True
+    redis = analyze_log("OOM command not allowed when used memory > 'maxmemory'\n")
+    assert redis["docker_oom_signals"] == {"docker_oom": False, "evidence": []}
+    assert redis["redis_oom_signals"]["redis_oom"] is True
+    exited = docker_oom_signals("Process completed with exit code 137")
+    assert exited == {"docker_oom": False, "evidence": []}
+    quiet = docker_oom_signals("all checks completed")
+    assert quiet == {"docker_oom": False, "evidence": []}
+    jenkins = analyze_log("Last State: OOMKilled", provider="jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["docker_oom_signals"]["docker_oom"] is True
+    assert jenkins["commands_executed"] is False
+
+
+def test_api_returns_docker_oom_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "docker-oom.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "State: OOMKilled\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["docker_oom_signals"]["docker_oom"] is True
 
 
 def test_api_returns_grpc_unavailable_signals(tmp_path):
