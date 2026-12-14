@@ -101,6 +101,53 @@ def _log_lines(log: str) -> list[str]:
     return lines
 
 
+ERROR_LINE_RE = re.compile(
+    r"(?i)("
+    r"##\[error\]"
+    r"|^::error\b"
+    r"|^FAILED\s"
+    r"|\bERROR\s*:"
+    r"|\bAssertionError\b"
+    r"|\bException\b"
+    r"|OutOfMemory"
+    r"|Java heap space"
+    r"|oom-kill"
+    r"|exit code"
+    r"|exit status"
+    r"|There were test failures"
+    r"|BUILD FAILURE"
+    r"|COMPILATION ERROR"
+    r")"
+)
+
+
+def _is_error_line(line: str) -> bool:
+    return ERROR_LINE_RE.search(line) is not None
+
+
+def repeated_error_lines(log: str, limit: int = 5) -> list[dict]:
+    """统计重复出现的错误行。只计数，不执行日志里的命令。只出现一次的行不列出。"""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        return []
+    size = min(limit, 20)
+    counts: dict[str, int] = {}
+    first: dict[str, str] = {}
+    order: list[str] = []
+    for line in _log_lines(redact(_clip(log))):
+        if not _is_error_line(line):
+            continue
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        key = normalized.casefold()
+        if key not in counts:
+            counts[key] = 0
+            first[key] = normalized
+            order.append(key)
+        counts[key] += 1
+    repeated = [key for key in order if counts[key] >= 2]
+    repeated.sort(key=lambda key: (-counts[key], order.index(key)))
+    return [{"line": first[key], "count": counts[key]} for key in repeated[:size]]
+
+
 def failure_stage(log: str, provider: str) -> str | None:
     """取出失败发生时最近的步骤名。Jenkins 只提取步骤，不把日志判成已支持的失败类型。"""
     lines = _log_lines(log)
@@ -159,9 +206,10 @@ def fingerprint(log: str) -> str:
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
-def analyze_log(log: str, provider: str = "github-actions") -> dict:
+def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5) -> dict:
     redacted = redact(_clip(log))
     stage = failure_stage(redacted, provider)
+    repeated = repeated_error_lines(log, error_limit)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -177,6 +225,7 @@ def analyze_log(log: str, provider: str = "github-actions") -> dict:
             "redacted_log": redacted,
             "fingerprint": fingerprint(log),
             "failed_stage": stage,
+            "repeated_errors": repeated,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -225,6 +274,7 @@ def analyze_log(log: str, provider: str = "github-actions") -> dict:
         "redacted_log": redacted,
         "fingerprint": fingerprint(log),
         "failed_stage": stage,
+        "repeated_errors": repeated,
     }
 
 

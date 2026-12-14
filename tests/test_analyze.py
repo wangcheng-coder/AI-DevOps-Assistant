@@ -2,7 +2,7 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from devops_assistant.analyze import analyze_log
+from devops_assistant.analyze import analyze_log, repeated_error_lines
 from devops_assistant.api import create_app
 
 LOG = """
@@ -76,6 +76,57 @@ Finished: FAILURE
     assert report["failed_stage"] == "Test"
     assert report["commands_executed"] is False
     assert report["suggestions"] == ["不要猜测根因。补充失败步骤的原始日志后再分析。"]
+
+
+def test_repeated_error_lines_are_counted_without_running_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+2024-06-01T00:00:00Z ERROR: connection reset by peer
+2024-06-01T00:00:01Z ERROR: connection reset by peer
+error: connection reset by peer
+java.lang.OutOfMemoryError: Java heap space
+java.lang.OutOfMemoryError: Java heap space
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456
+password=super-secret
+password=super-secret
+Running step
+Running step
+rm -rf /
+rm -rf /
+ERROR: only once
+"""
+    report = analyze_log(log)
+    assert report["commands_executed"] is False
+    assert report["repeated_errors"][0] == {"line": "ERROR: connection reset by peer", "count": 3}
+    assert report["repeated_errors"][1] == {
+        "line": "java.lang.OutOfMemoryError: Java heap space",
+        "count": 2,
+    }
+    assert report["repeated_errors"][2] == {"line": "ERROR: token [REDACTED_TOKEN]", "count": 2}
+    blob = "\n".join(item["line"] for item in report["repeated_errors"])
+    assert "super-secret" not in blob
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "rm -rf" not in blob
+    assert "only once" not in blob
+    assert "Running step" not in blob
+    assert analyze_log(log, error_limit=1)["repeated_errors"] == [report["repeated_errors"][0]]
+    assert repeated_error_lines(log, limit=0) == []
+    jenkins = analyze_log("ERROR: boom\nERROR: boom\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["repeated_errors"] == [{"line": "ERROR: boom", "count": 2}]
+
+
+def test_api_returns_repeated_errors(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "repeated.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "ERROR: boom\nERROR: boom\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["repeated_errors"] == [{"line": "ERROR: boom", "count": 2}]
 
 
 def test_unknown_log_is_not_guessed():
