@@ -6,6 +6,7 @@ from devops_assistant.analyze import (
     analyze_log,
     connection_refused_clusters,
     disk_signals,
+    dns_clusters,
     flaky_clusters,
     rate_limit_clusters,
     repeated_error_lines,
@@ -455,6 +456,73 @@ def test_api_returns_connection_refused_clusters(tmp_path):
     assert created.json()["report"]["primary"] == "unknown"
     assert created.json()["report"]["connection_refused_clusters"] == [
         {"keyword": "connection-refused", "count": 2, "samples": ["connection refused"]}
+    ]
+
+
+def test_dns_clusters_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+Could not resolve host example.invalid
+Could not resolve host example.invalid
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 getaddrinfo failed
+rm -rf /
+curl: (6) Could not resolve host: example.invalid
+Temporary failure in name resolution
+dial tcp: lookup example.invalid: no such host
+Error: getaddrinfo ENOTFOUND example.invalid
+java.net.UnknownHostException: example.invalid
+connection refused
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "network"
+    assert report["commands_executed"] is False
+    assert report["connection_refused_clusters"] == [
+        {"keyword": "connection-refused", "count": 1, "samples": ["connection refused"]}
+    ]
+    clusters = {item["keyword"]: item for item in report["dns_clusters"]}
+    assert list(clusters) == ["ENOTFOUND", "name-resolution"]
+    assert clusters["ENOTFOUND"]["count"] == 1
+    assert clusters["name-resolution"]["count"] == 7
+    assert clusters["name-resolution"]["samples"][0] == "Could not resolve host example.invalid"
+    blob = "\n".join(line for item in report["dns_clusters"] for line in item["samples"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "connection refused" not in blob
+    bare = dns_clusters(
+        "host is healthy\nresolved the ticket\nName or service not known\n"
+        "Error: getaddrinfo ENOTFOUND example.invalid\n"
+    )
+    assert bare == [
+        {"keyword": "ENOTFOUND", "count": 1, "samples": ["Error: getaddrinfo ENOTFOUND example.invalid"]},
+        {"keyword": "name-resolution", "count": 1, "samples": ["Name or service not known"]},
+    ]
+    mixed = analyze_log("FAILED tests/test_order.py::test_total\nCould not resolve host example.invalid\n")
+    assert mixed["primary"] == "test"
+    assert mixed["commands_executed"] is False
+    assert mixed["dns_clusters"] == [
+        {"keyword": "name-resolution", "count": 1, "samples": ["Could not resolve host example.invalid"]}
+    ]
+    jenkins = analyze_log("NXDOMAIN\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["dns_clusters"] == [{"keyword": "name-resolution", "count": 1, "samples": ["NXDOMAIN"]}]
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["dns_clusters"] == []
+    assert quiet["primary"] == "unknown"
+
+
+def test_api_returns_dns_clusters(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "dns.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "NXDOMAIN\nNXDOMAIN\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["dns_clusters"] == [
+        {"keyword": "name-resolution", "count": 2, "samples": ["NXDOMAIN"]}
     ]
 
 
