@@ -109,6 +109,36 @@ EXIT_RE = re.compile(
 )
 
 
+FLAKY_FAMILIES = (
+    ("flaky", re.compile(r"(?i)\bflaky\b|\bflakiness\b")),
+    ("intermittent", re.compile(r"(?i)\bintermittent(?:ly)?\b")),
+    ("retry", re.compile(r"(?i)passed on retry|passed after retry|failed then passed|re-?runs? failed tests?")),
+)
+
+
+def flaky_clusters(log: str) -> list[dict]:
+    """把不稳定测试的关键字归成几组。一条日志只计入最先匹配的一组。不执行命令，也不改失败类别。"""
+    counts = {name: 0 for name, _pattern in FLAKY_FAMILIES}
+    samples: dict[str, list[str]] = {name: [] for name, _pattern in FLAKY_FAMILIES}
+    seen = {name: set() for name, _pattern in FLAKY_FAMILIES}
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        for name, pattern in FLAKY_FAMILIES:
+            if not pattern.search(normalized):
+                continue
+            counts[name] += 1
+            key = normalized.casefold()
+            if key not in seen[name] and len(samples[name]) < 3:
+                seen[name].add(key)
+                samples[name].append(normalized)
+            break
+    return [
+        {"keyword": name, "count": counts[name], "samples": samples[name]}
+        for name, _pattern in FLAKY_FAMILIES
+        if counts[name]
+    ]
+
+
 def runtime_signals(log: str) -> dict:
     """识别内存耗尽和非零退出码。只读日志，不执行里面的命令，也不把命中写成已验证根因。"""
     oom_lines: list[str] = []
@@ -243,6 +273,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     stage = failure_stage(redacted, provider)
     repeated = repeated_error_lines(log, error_limit)
     signals = runtime_signals(log)
+    clusters = flaky_clusters(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -260,6 +291,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "failed_stage": stage,
             "repeated_errors": repeated,
             "runtime_signals": signals,
+            "flaky_clusters": clusters,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -310,6 +342,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "failed_stage": stage,
         "repeated_errors": repeated,
         "runtime_signals": signals,
+        "flaky_clusters": clusters,
     }
 
 

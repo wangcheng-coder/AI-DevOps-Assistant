@@ -2,7 +2,7 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from devops_assistant.analyze import analyze_log, repeated_error_lines, runtime_signals
+from devops_assistant.analyze import analyze_log, flaky_clusters, repeated_error_lines, runtime_signals
 from devops_assistant.api import create_app
 
 LOG = """
@@ -184,6 +184,60 @@ def test_api_returns_runtime_signals(tmp_path):
     assert signals["exit_codes"] == [1]
     assert signals["nonzero_exit"] is True
     assert "Cannot allocate memory" in signals["oom_evidence"][0]
+
+
+def test_flaky_keyword_clusters_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+Flaky test tests/test_order.py::test_total
+flaky test tests/test_order.py::test_total
+intermittent failure while flaky
+passed on retry
+passed on retry
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 flaky
+rm -rf /
+retry the deployment
+rerun the job
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["runtime_signals"]["oom"] is False
+    assert report["runtime_signals"]["exit_codes"] == []
+    clusters = {item["keyword"]: item for item in report["flaky_clusters"]}
+    assert list(clusters) == ["flaky", "retry"]
+    assert clusters["flaky"]["count"] == 4
+    assert clusters["flaky"]["samples"][0] == "Flaky test tests/test_order.py::test_total"
+    assert any("intermittent" in line for line in clusters["flaky"]["samples"])
+    assert clusters["retry"] == {"keyword": "retry", "count": 2, "samples": ["passed on retry"]}
+    blob = "\n".join(line for item in report["flaky_clusters"] for line in item["samples"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "deployment" not in blob
+    bare = flaky_clusters("retry the deployment\nrerun the job\nre-run failed tests\n")
+    assert bare == [{"keyword": "retry", "count": 1, "samples": ["re-run failed tests"]}]
+    jenkins = analyze_log("Flaky test FooTest.bar\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["flaky_clusters"] == [{"keyword": "flaky", "count": 1, "samples": ["Flaky test FooTest.bar"]}]
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["flaky_clusters"] == []
+    assert quiet["primary"] == "unknown"
+
+
+def test_api_returns_flaky_clusters(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "flaky.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "passed after retry\npassed after retry\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["flaky_clusters"] == [
+        {"keyword": "retry", "count": 2, "samples": ["passed after retry"]}
+    ]
 
 
 def test_unknown_log_is_not_guessed():
