@@ -429,6 +429,28 @@ def elasticsearch_circuit_signals(log: str) -> dict:
     return {"elasticsearch_circuit": hit, "evidence": evidence}
 
 
+GRPC_UNAVAILABLE_RE = re.compile(
+    r"(?i)(?:statuscode\.unavailable|rpc error: code = unavailable|\bgrpc\b.{0,48}\bunavailable\b)"
+)
+
+
+def grpc_unavailable_signals(log: str) -> dict:
+    """识别 gRPC UNAVAILABLE。只读日志，不执行命令，也不改失败类别。"""
+    evidence: list[str] = []
+    seen: set[str] = set()
+    hit = False
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        if not GRPC_UNAVAILABLE_RE.search(normalized):
+            continue
+        hit = True
+        key = normalized.casefold()
+        if key not in seen and len(evidence) < 3:
+            seen.add(key)
+            evidence.append(normalized)
+    return {"grpc_unavailable": hit, "evidence": evidence}
+
+
 def kafka_lag_clusters(log: str) -> list[dict]:
     """把 Kafka 消费滞后归成几组。一条日志只计入最先匹配的一组。不执行命令，也不改失败类别。"""
     counts = {name: 0 for name, _pattern in KAFKA_FAMILIES}
@@ -598,6 +620,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     lagged = kafka_lag_clusters(log)
     redis_oom = redis_oom_signals(log)
     elastic = elasticsearch_circuit_signals(log)
+    grpc_down = grpc_unavailable_signals(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -627,6 +650,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "kafka_lag_clusters": lagged,
             "redis_oom_signals": redis_oom,
             "elasticsearch_circuit_signals": elastic,
+            "grpc_unavailable_signals": grpc_down,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -689,6 +713,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "kafka_lag_clusters": lagged,
         "redis_oom_signals": redis_oom,
         "elasticsearch_circuit_signals": elastic,
+        "grpc_unavailable_signals": grpc_down,
     }
 
 

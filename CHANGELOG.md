@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.25
+
+- 诊断结果增加 `grpc_unavailable_signals`：识别 gRPC 不可用，包括 StatusCode.UNAVAILABLE、`rpc error: code = Unavailable`，以及 grpc 与 UNAVAILABLE 出现在同一行。普通的 Service Unavailable 和 connection refused 不记成这个问题。这是规则命中，不改失败类别，也不执行日志里的命令。
+
 ## 0.1.24
 
 - 诊断结果增加 `elasticsearch_circuit_signals`：识别 Elasticsearch 断路器，包括 circuit_breaking_exception、`[parent] Data too large`，以及带 elasticsearch 的 circuit breaker。Java 堆内存耗尽不记成这个问题。这是规则命中，不改失败类别，也不执行日志里的命令。

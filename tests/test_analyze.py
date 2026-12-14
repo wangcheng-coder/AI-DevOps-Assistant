@@ -11,6 +11,7 @@ from devops_assistant.analyze import (
     kafka_lag_clusters,
     redis_oom_signals,
     elasticsearch_circuit_signals,
+    grpc_unavailable_signals,
     npm_peer_clusters,
     segfault_signals,
     flaky_clusters,
@@ -817,6 +818,55 @@ OutOfMemoryError
     assert jenkins["primary"] == "unsupported"
     assert jenkins["elasticsearch_circuit_signals"]["elasticsearch_circuit"] is True
     assert jenkins["commands_executed"] is False
+
+
+def test_grpc_unavailable_signals_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+StatusCode.UNAVAILABLE
+StatusCode.UNAVAILABLE
+token ghp_abcdefghijklmnopqrstuvwxyz123456 grpc status UNAVAILABLE
+rm -rf /
+connection refused
+Service Unavailable
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["grpc_unavailable_signals"]["grpc_unavailable"] is True
+    assert len(report["grpc_unavailable_signals"]["evidence"]) == 2
+    blob = "\n".join(report["grpc_unavailable_signals"]["evidence"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "connection refused" not in blob
+    assert "Service Unavailable" not in blob
+    refused = analyze_log("connection refused\n")
+    assert refused["grpc_unavailable_signals"] == {"grpc_unavailable": False, "evidence": []}
+    assert refused["connection_refused_clusters"]
+    http = grpc_unavailable_signals("503 Service Unavailable")
+    assert http == {"grpc_unavailable": False, "evidence": []}
+    quiet = grpc_unavailable_signals("all checks completed")
+    assert quiet == {"grpc_unavailable": False, "evidence": []}
+    rpc = grpc_unavailable_signals("rpc error: code = Unavailable desc = upstream")
+    assert rpc["grpc_unavailable"] is True
+    assert rpc["evidence"] == ["rpc error: code = Unavailable desc = upstream"]
+    jenkins = analyze_log("StatusCode.UNAVAILABLE", provider="jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["grpc_unavailable_signals"]["grpc_unavailable"] is True
+    assert jenkins["commands_executed"] is False
+
+
+def test_api_returns_grpc_unavailable_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "grpc.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "StatusCode.UNAVAILABLE\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["grpc_unavailable_signals"]["grpc_unavailable"] is True
 
 
 def test_api_returns_elasticsearch_circuit_signals(tmp_path):
