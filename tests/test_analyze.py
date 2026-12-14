@@ -2,7 +2,7 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from devops_assistant.analyze import analyze_log, flaky_clusters, repeated_error_lines, runtime_signals
+from devops_assistant.analyze import analyze_log, flaky_clusters, repeated_error_lines, runtime_signals, tls_signals
 from devops_assistant.api import create_app
 
 LOG = """
@@ -238,6 +238,51 @@ def test_api_returns_flaky_clusters(tmp_path):
     assert created.json()["report"]["flaky_clusters"] == [
         {"keyword": "retry", "count": 2, "samples": ["passed after retry"]}
     ]
+
+
+def test_tls_signals_detect_certificate_errors_without_running_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 certificate verify failed
+certificate verify failed: self signed certificate
+rm -rf /
+tls handshake failure while calling the registry
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["flaky_clusters"] == []
+    assert report["tls_signals"]["tls"] is True
+    assert report["tls_signals"]["evidence"][0] == "ERROR: token [REDACTED_TOKEN] certificate verify failed"
+    blob = "\n".join(report["tls_signals"]["evidence"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    bare = tls_signals("PKIX path building failed\ncertificate has expired\n")
+    assert bare["tls"] is True
+    assert bare["evidence"][0] == "PKIX path building failed"
+    jenkins = analyze_log("x509: certificate has expired or is not yet valid\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["tls_signals"]["tls"] is True
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["tls_signals"] == {"tls": False, "evidence": []}
+    assert quiet["primary"] == "unknown"
+    plain = tls_signals("unknown category in the report\n")
+    assert plain["tls"] is False
+
+
+def test_api_returns_tls_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "tls.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "unable to get local issuer certificate\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["tls_signals"]["tls"] is True
+    assert "unable to get local issuer certificate" in created.json()["report"]["tls_signals"]["evidence"][0]
 
 
 def test_unknown_log_is_not_guessed():
