@@ -350,6 +350,35 @@ def segfault_signals(log: str) -> dict:
     return {"segfault": hit, "evidence": evidence}
 
 
+NPM_FAMILIES = (
+    ("ERESOLVE", re.compile(r"(?i)\bERESOLVE\b")),
+    ("peer-dep", re.compile(r"(?i)peer[- ]dependenc(?:y|ies)|npm ERR!.*\bpeer\b")),
+)
+
+
+def npm_peer_clusters(log: str) -> list[dict]:
+    """把 npm 对等依赖冲突归成几组。一条日志只计入最先匹配的一组。不执行命令，也不改失败类别。"""
+    counts = {name: 0 for name, _pattern in NPM_FAMILIES}
+    samples: dict[str, list[str]] = {name: [] for name, _pattern in NPM_FAMILIES}
+    seen = {name: set() for name, _pattern in NPM_FAMILIES}
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        for name, pattern in NPM_FAMILIES:
+            if not pattern.search(normalized):
+                continue
+            counts[name] += 1
+            key = normalized.casefold()
+            if key not in seen[name] and len(samples[name]) < 3:
+                seen[name].add(key)
+                samples[name].append(normalized)
+            break
+    return [
+        {"keyword": name, "count": counts[name], "samples": samples[name]}
+        for name, _pattern in NPM_FAMILIES
+        if counts[name]
+    ]
+
+
 def runtime_signals(log: str) -> dict:
     """识别内存耗尽和非零退出码。只读日志，不执行里面的命令，也不把命中写成已验证根因。"""
     oom_lines: list[str] = []
@@ -492,6 +521,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     dns = dns_clusters(log)
     denied = permission_signals(log)
     crashed = segfault_signals(log)
+    peers = npm_peer_clusters(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -517,6 +547,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "dns_clusters": dns,
             "permission_signals": denied,
             "segfault_signals": crashed,
+            "npm_peer_clusters": peers,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -575,6 +606,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "dns_clusters": dns,
         "permission_signals": denied,
         "segfault_signals": crashed,
+        "npm_peer_clusters": peers,
     }
 
 

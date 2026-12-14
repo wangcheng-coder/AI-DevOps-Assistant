@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.21
+
+- 诊断结果增加 `npm_peer_clusters`：按 ERESOLVE 和 peer dependency（含 npm ERR! peer）归类对等依赖冲突。一条日志只计入最先匹配的一组。不改失败类别，也不执行日志里的命令。
+
 ## 0.1.20
 
 - 诊断结果增加 `segfault_signals`：识别段错误，包括 SIGSEGV、segmentation fault 和 segfault。这是规则命中，不改失败类别，也不执行日志里的命令。

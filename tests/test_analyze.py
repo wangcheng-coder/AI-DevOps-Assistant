@@ -8,6 +8,7 @@ from devops_assistant.analyze import (
     disk_signals,
     dns_clusters,
     permission_signals,
+    npm_peer_clusters,
     segfault_signals,
     flaky_clusters,
     rate_limit_clusters,
@@ -632,6 +633,66 @@ def test_api_returns_segfault_signals(tmp_path):
     assert created.json()["report"]["commands_executed"] is False
     assert created.json()["report"]["primary"] == "unknown"
     assert created.json()["report"]["segfault_signals"] == {"segfault": True, "evidence": ["SIGSEGV"]}
+
+
+def test_npm_peer_clusters_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+npm ERR! code ERESOLVE
+npm ERR! code ERESOLVE
+npm ERR! peer dep missing react@"^18"
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 npm ERR! ERESOLVE unable to resolve dependency tree
+rm -rf /
+peer dependency "webpack" not satisfied
+npm ERR! 404 Not Found
+Could not resolve dependencies
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "dependency"
+    assert report["commands_executed"] is False
+    assert report["segfault_signals"]["segfault"] is False
+    clusters = {item["keyword"]: item for item in report["npm_peer_clusters"]}
+    assert list(clusters) == ["ERESOLVE", "peer-dep"]
+    assert clusters["ERESOLVE"]["count"] == 3
+    assert clusters["peer-dep"]["count"] == 2
+    assert clusters["ERESOLVE"]["samples"][0] == "npm ERR! code ERESOLVE"
+    blob = "\n".join(line for item in report["npm_peer_clusters"] for line in item["samples"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "404" not in blob
+    assert "Could not resolve dependencies" not in blob
+    bare = npm_peer_clusters("npm ERR! code E404\npeer review passed\nnpm ERR! code ERESOLVE\n")
+    assert bare == [{"keyword": "ERESOLVE", "count": 1, "samples": ["npm ERR! code ERESOLVE"]}]
+    mixed = analyze_log("FAILED tests/test_order.py::test_total\nnpm ERR! peer dep missing\n")
+    assert mixed["primary"] == "test"
+    assert mixed["commands_executed"] is False
+    assert mixed["npm_peer_clusters"] == [
+        {"keyword": "peer-dep", "count": 1, "samples": ["npm ERR! peer dep missing"]}
+    ]
+    jenkins = analyze_log("peer dependency missing\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["npm_peer_clusters"] == [
+        {"keyword": "peer-dep", "count": 1, "samples": ["peer dependency missing"]}
+    ]
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["npm_peer_clusters"] == []
+    assert quiet["primary"] == "unknown"
+
+
+def test_api_returns_npm_peer_clusters(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "npm.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "npm ERR! code ERESOLVE\nnpm ERR! code ERESOLVE\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["npm_peer_clusters"] == [
+        {"keyword": "ERESOLVE", "count": 2, "samples": ["npm ERR! code ERESOLVE"]}
+    ]
 
 
 def test_unknown_log_is_not_guessed():
