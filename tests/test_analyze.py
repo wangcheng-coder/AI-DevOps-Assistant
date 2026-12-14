@@ -8,6 +8,7 @@ from devops_assistant.analyze import (
     disk_signals,
     dns_clusters,
     permission_signals,
+    segfault_signals,
     flaky_clusters,
     rate_limit_clusters,
     repeated_error_lines,
@@ -579,6 +580,58 @@ def test_api_returns_permission_signals(tmp_path):
     assert created.json()["report"]["primary"] == "unknown"
     assert created.json()["report"]["permission_signals"]["permission_denied"] is True
     assert created.json()["report"]["permission_signals"]["evidence"] == ["Permission denied"]
+
+
+def test_segfault_signals_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+Segmentation fault
+Segmentation fault
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 SIGSEGV
+rm -rf /
+segfault at 10 ip 0000000000400000
+Process received SIGSEGV
+SIGABRT
+connect ECONNREFUSED 127.0.0.1:5432
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "network"
+    assert report["commands_executed"] is False
+    assert report["permission_signals"]["permission_denied"] is False
+    assert report["segfault_signals"]["segfault"] is True
+    assert report["segfault_signals"]["evidence"][0] == "Segmentation fault"
+    assert len(report["segfault_signals"]["evidence"]) == 3
+    blob = "\n".join(report["segfault_signals"]["evidence"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "SIGABRT" not in blob
+    assert "ECONNREFUSED" not in blob
+    bare = segfault_signals("the segment is healthy\nSIGSEGV\n")
+    assert bare == {"segfault": True, "evidence": ["SIGSEGV"]}
+    mixed = analyze_log("FAILED tests/test_order.py::test_total\nsegmentation fault\n")
+    assert mixed["primary"] == "test"
+    assert mixed["commands_executed"] is False
+    assert mixed["segfault_signals"]["segfault"] is True
+    jenkins = analyze_log("segfault\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["segfault_signals"] == {"segfault": True, "evidence": ["segfault"]}
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["segfault_signals"] == {"segfault": False, "evidence": []}
+    assert quiet["primary"] == "unknown"
+
+
+def test_api_returns_segfault_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "segfault.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "SIGSEGV\nSIGSEGV\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["segfault_signals"] == {"segfault": True, "evidence": ["SIGSEGV"]}
 
 
 def test_unknown_log_is_not_guessed():

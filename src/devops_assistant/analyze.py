@@ -330,6 +330,26 @@ def permission_signals(log: str) -> dict:
     return {"permission_denied": hit, "evidence": evidence}
 
 
+SEGFAULT_RE = re.compile(r"(?i)(?:\bSIGSEGV\b|segmentation fault|\bsegfault\b)")
+
+
+def segfault_signals(log: str) -> dict:
+    """识别段错误。只读日志，不执行命令，也不改失败类别。"""
+    evidence: list[str] = []
+    seen: set[str] = set()
+    hit = False
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        if not SEGFAULT_RE.search(normalized):
+            continue
+        hit = True
+        key = normalized.casefold()
+        if key not in seen and len(evidence) < 3:
+            seen.add(key)
+            evidence.append(normalized)
+    return {"segfault": hit, "evidence": evidence}
+
+
 def runtime_signals(log: str) -> dict:
     """识别内存耗尽和非零退出码。只读日志，不执行里面的命令，也不把命中写成已验证根因。"""
     oom_lines: list[str] = []
@@ -471,6 +491,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     refused = connection_refused_clusters(log)
     dns = dns_clusters(log)
     denied = permission_signals(log)
+    crashed = segfault_signals(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -495,6 +516,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "connection_refused_clusters": refused,
             "dns_clusters": dns,
             "permission_signals": denied,
+            "segfault_signals": crashed,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -552,6 +574,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "connection_refused_clusters": refused,
         "dns_clusters": dns,
         "permission_signals": denied,
+        "segfault_signals": crashed,
     }
 
 
