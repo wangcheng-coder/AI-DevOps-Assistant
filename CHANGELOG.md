@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.27
+
+- 诊断结果增加 `panic_signals`：识别 panic、panicked at、fatal error 和 SIGABRT。SIGSEGV 和 segmentation fault 不记成这个问题。这是规则命中，不改失败类别，也不执行日志里的命令。
+
 ## 0.1.26
 
 - 诊断结果增加 `docker_oom_signals`：识别容器被 OOMKilled。Java 堆内存耗尽、Redis 内存写满，以及单独的退出码 137，不记成这个问题。这是规则命中，不改失败类别，也不执行日志里的命令。

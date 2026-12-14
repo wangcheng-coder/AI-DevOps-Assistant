@@ -471,6 +471,26 @@ def docker_oom_signals(log: str) -> dict:
     return {"docker_oom": hit, "evidence": evidence}
 
 
+PANIC_RE = re.compile(r"(?i)(?:\bpanic:\s|\bpanicked at\b|\bfatal error:\s|\bSIGABRT\b)")
+
+
+def panic_signals(log: str) -> dict:
+    """识别 panic 和 SIGABRT。只读日志，不执行命令，也不改失败类别。"""
+    evidence: list[str] = []
+    seen: set[str] = set()
+    hit = False
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        if not PANIC_RE.search(normalized):
+            continue
+        hit = True
+        key = normalized.casefold()
+        if key not in seen and len(evidence) < 3:
+            seen.add(key)
+            evidence.append(normalized)
+    return {"panic": hit, "evidence": evidence}
+
+
 def kafka_lag_clusters(log: str) -> list[dict]:
     """把 Kafka 消费滞后归成几组。一条日志只计入最先匹配的一组。不执行命令，也不改失败类别。"""
     counts = {name: 0 for name, _pattern in KAFKA_FAMILIES}
@@ -642,6 +662,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     elastic = elasticsearch_circuit_signals(log)
     grpc_down = grpc_unavailable_signals(log)
     docker_oom = docker_oom_signals(log)
+    panicked = panic_signals(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -673,6 +694,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "elasticsearch_circuit_signals": elastic,
             "grpc_unavailable_signals": grpc_down,
             "docker_oom_signals": docker_oom,
+            "panic_signals": panicked,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -737,6 +759,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "elasticsearch_circuit_signals": elastic,
         "grpc_unavailable_signals": grpc_down,
         "docker_oom_signals": docker_oom,
+        "panic_signals": panicked,
     }
 
 

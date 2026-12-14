@@ -13,6 +13,7 @@ from devops_assistant.analyze import (
     elasticsearch_circuit_signals,
     grpc_unavailable_signals,
     docker_oom_signals,
+    panic_signals,
     npm_peer_clusters,
     segfault_signals,
     flaky_clusters,
@@ -899,6 +900,53 @@ used memory > maxmemory
     assert jenkins["primary"] == "unsupported"
     assert jenkins["docker_oom_signals"]["docker_oom"] is True
     assert jenkins["commands_executed"] is False
+
+
+def test_panic_signals_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+panic: nil pointer dereference
+panic: nil pointer dereference
+token ghp_abcdefghijklmnopqrstuvwxyz123456 panicked at 'index out of bounds'
+rm -rf /
+SIGSEGV
+segmentation fault
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["segfault_signals"]["segfault"] is True
+    assert report["panic_signals"]["panic"] is True
+    assert len(report["panic_signals"]["evidence"]) == 2
+    blob = "\n".join(report["panic_signals"]["evidence"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "SIGSEGV" not in blob
+    assert "segmentation fault" not in blob
+    crashed = analyze_log("segmentation fault\n")
+    assert crashed["panic_signals"] == {"panic": False, "evidence": []}
+    assert crashed["segfault_signals"]["segfault"] is True
+    fatal = panic_signals("fatal error: all goroutines are asleep")
+    assert fatal["panic"] is True
+    quiet = panic_signals("all checks completed")
+    assert quiet == {"panic": False, "evidence": []}
+    jenkins = analyze_log("received SIGABRT", provider="jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["panic_signals"]["panic"] is True
+    assert jenkins["commands_executed"] is False
+
+
+def test_api_returns_panic_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "panic.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "panic: nil pointer dereference\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["panic_signals"]["panic"] is True
 
 
 def test_api_returns_docker_oom_signals(tmp_path):
