@@ -385,6 +385,28 @@ KAFKA_FAMILIES = (
 )
 
 
+REDIS_OOM_RE = re.compile(
+    r"(?i)(?:\boom command not allowed\b|\bused memory > '?maxmemory'?\b|redis\b.{0,48}\bout of memory\b)"
+)
+
+
+def redis_oom_signals(log: str) -> dict:
+    """识别 Redis 内存写满。只读日志，不执行命令，也不改失败类别。"""
+    evidence: list[str] = []
+    seen: set[str] = set()
+    hit = False
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        if not REDIS_OOM_RE.search(normalized):
+            continue
+        hit = True
+        key = normalized.casefold()
+        if key not in seen and len(evidence) < 3:
+            seen.add(key)
+            evidence.append(normalized)
+    return {"redis_oom": hit, "evidence": evidence}
+
+
 def kafka_lag_clusters(log: str) -> list[dict]:
     """把 Kafka 消费滞后归成几组。一条日志只计入最先匹配的一组。不执行命令，也不改失败类别。"""
     counts = {name: 0 for name, _pattern in KAFKA_FAMILIES}
@@ -552,6 +574,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     crashed = segfault_signals(log)
     peers = npm_peer_clusters(log)
     lagged = kafka_lag_clusters(log)
+    redis_oom = redis_oom_signals(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -579,6 +602,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "segfault_signals": crashed,
             "npm_peer_clusters": peers,
             "kafka_lag_clusters": lagged,
+            "redis_oom_signals": redis_oom,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -639,6 +663,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "segfault_signals": crashed,
         "npm_peer_clusters": peers,
         "kafka_lag_clusters": lagged,
+        "redis_oom_signals": redis_oom,
     }
 
 

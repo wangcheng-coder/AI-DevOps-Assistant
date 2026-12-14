@@ -9,6 +9,7 @@ from devops_assistant.analyze import (
     dns_clusters,
     permission_signals,
     kafka_lag_clusters,
+    redis_oom_signals,
     npm_peer_clusters,
     segfault_signals,
     flaky_clusters,
@@ -741,6 +742,51 @@ connect ECONNREFUSED 127.0.0.1:9092
     quiet = analyze_log("all checks completed\nno error marker")
     assert quiet["kafka_lag_clusters"] == []
     assert quiet["primary"] == "unknown"
+
+
+def test_redis_oom_signals_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+OOM command not allowed when used memory > 'maxmemory'
+OOM command not allowed when used memory > 'maxmemory'
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 Redis is out of memory
+rm -rf /
+Java heap space
+OutOfMemoryError
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["runtime_signals"]["oom"] is True
+    assert report["redis_oom_signals"]["redis_oom"] is True
+    assert len(report["redis_oom_signals"]["evidence"]) == 2
+    blob = "\n".join(report["redis_oom_signals"]["evidence"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "Java heap space" not in blob
+    assert "OutOfMemoryError" not in blob
+    heap = analyze_log("java.lang.OutOfMemoryError: Java heap space\n")
+    assert heap["redis_oom_signals"] == {"redis_oom": False, "evidence": []}
+    assert heap["runtime_signals"]["oom"] is True
+    quiet = redis_oom_signals("all checks completed")
+    assert quiet == {"redis_oom": False, "evidence": []}
+    jenkins = analyze_log("used memory > maxmemory", provider="jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["redis_oom_signals"]["redis_oom"] is True
+    assert jenkins["commands_executed"] is False
+
+
+def test_api_returns_redis_oom_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "redis.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "OOM command not allowed when used memory > 'maxmemory'\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["redis_oom_signals"]["redis_oom"] is True
 
 
 def test_api_returns_kafka_lag_clusters(tmp_path):
