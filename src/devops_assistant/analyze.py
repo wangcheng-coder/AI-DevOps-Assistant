@@ -174,6 +174,33 @@ def tls_signals(log: str) -> dict:
     return {"tls": hit, "evidence": evidence}
 
 
+DISK_RE = re.compile(
+    r"(?i)(?:"
+    r"no space left on device"
+    r"|not enough space on the disk"
+    r"|\bENOSPC\b"
+    r"|disk(?:\s+is)?\s+full"
+    r")"
+)
+
+
+def disk_signals(log: str) -> dict:
+    """识别磁盘写满。只读日志，不执行命令，也不改失败类别。"""
+    evidence: list[str] = []
+    seen: set[str] = set()
+    hit = False
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        if not DISK_RE.search(normalized):
+            continue
+        hit = True
+        key = normalized.casefold()
+        if key not in seen and len(evidence) < 3:
+            seen.add(key)
+            evidence.append(normalized)
+    return {"disk_full": hit, "evidence": evidence}
+
+
 def runtime_signals(log: str) -> dict:
     """识别内存耗尽和非零退出码。只读日志，不执行里面的命令，也不把命中写成已验证根因。"""
     oom_lines: list[str] = []
@@ -310,6 +337,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     signals = runtime_signals(log)
     clusters = flaky_clusters(log)
     tls = tls_signals(log)
+    disk = disk_signals(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -329,6 +357,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "runtime_signals": signals,
             "flaky_clusters": clusters,
             "tls_signals": tls,
+            "disk_signals": disk,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -381,6 +410,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "runtime_signals": signals,
         "flaky_clusters": clusters,
         "tls_signals": tls,
+        "disk_signals": disk,
     }
 
 

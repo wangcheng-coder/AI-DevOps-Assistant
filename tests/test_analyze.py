@@ -2,7 +2,7 @@ import subprocess
 
 from fastapi.testclient import TestClient
 
-from devops_assistant.analyze import analyze_log, flaky_clusters, repeated_error_lines, runtime_signals, tls_signals
+from devops_assistant.analyze import analyze_log, disk_signals, flaky_clusters, repeated_error_lines, runtime_signals, tls_signals
 from devops_assistant.api import create_app
 
 LOG = """
@@ -283,6 +283,48 @@ def test_api_returns_tls_signals(tmp_path):
     assert created.json()["report"]["primary"] == "unknown"
     assert created.json()["report"]["tls_signals"]["tls"] is True
     assert "unable to get local issuer certificate" in created.json()["report"]["tls_signals"]["evidence"][0]
+
+
+def test_disk_signals_detect_full_disk_without_running_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 No space left on device
+OSError: [Errno 28] No space left on device
+rm -rf /
+disk is full while writing the cache
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["tls_signals"]["tls"] is False
+    assert report["disk_signals"]["disk_full"] is True
+    assert report["disk_signals"]["evidence"][0] == "ERROR: token [REDACTED_TOKEN] No space left on device"
+    blob = "\n".join(report["disk_signals"]["evidence"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "rm -rf" not in blob
+    bare = disk_signals("java.io.IOException: No space left on device\nENOSPC\n")
+    assert bare["disk_full"] is True
+    assert "ENOSPC" in bare["evidence"]
+    jenkins = analyze_log("Not enough space on the disk\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["disk_signals"]["disk_full"] is True
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["disk_signals"] == {"disk_full": False, "evidence": []}
+    assert disk_signals("the report is full of warnings\n")["disk_full"] is False
+
+
+def test_api_returns_disk_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "disk.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "write failed: disk full\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["disk_signals"]["disk_full"] is True
+    assert "disk full" in created.json()["report"]["disk_signals"]["evidence"][0]
 
 
 def test_unknown_log_is_not_guessed():
