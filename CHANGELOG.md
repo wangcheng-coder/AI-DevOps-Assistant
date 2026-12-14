@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.28
+
+- 诊断结果增加 `pip_conflict_clusters`：按 ResolutionImpossible 和 could not find a version that satisfies 归类 pip 依赖解析冲突。一条日志只计入最先匹配的一组。npm 的 ERESOLVE 和 peer dependency 不记成这个问题。不改失败类别，也不执行日志里的命令。
+
 ## 0.1.27
 
 - 诊断结果增加 `panic_signals`：识别 panic、panicked at、fatal error 和 SIGABRT。SIGSEGV 和 segmentation fault 不记成这个问题。这是规则命中，不改失败类别，也不执行日志里的命令。

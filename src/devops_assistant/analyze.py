@@ -379,6 +379,35 @@ def npm_peer_clusters(log: str) -> list[dict]:
     ]
 
 
+PIP_FAMILIES = (
+    ("resolution-impossible", re.compile(r"(?i)\bResolutionImpossible\b")),
+    ("no-matching-distribution", re.compile(r"(?i)could not find a version that satisfies")),
+)
+
+
+def pip_conflict_clusters(log: str) -> list[dict]:
+    """把 pip 依赖解析冲突归成几组。一条日志只计入最先匹配的一组。不执行命令，也不改失败类别。"""
+    counts = {name: 0 for name, _pattern in PIP_FAMILIES}
+    samples: dict[str, list[str]] = {name: [] for name, _pattern in PIP_FAMILIES}
+    seen = {name: set() for name, _pattern in PIP_FAMILIES}
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        for name, pattern in PIP_FAMILIES:
+            if not pattern.search(normalized):
+                continue
+            counts[name] += 1
+            key = normalized.casefold()
+            if key not in seen[name] and len(samples[name]) < 3:
+                seen[name].add(key)
+                samples[name].append(normalized)
+            break
+    return [
+        {"keyword": name, "count": counts[name], "samples": samples[name]}
+        for name, _pattern in PIP_FAMILIES
+        if counts[name]
+    ]
+
+
 KAFKA_FAMILIES = (
     ("consumer-lag", re.compile(r"(?i)\bconsumer[- ]lag\b")),
     ("records-lag", re.compile(r"(?i)\brecords[- ]lag(?:[- ]max)?\b|\bmax[- ]lag\b")),
@@ -657,6 +686,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     denied = permission_signals(log)
     crashed = segfault_signals(log)
     peers = npm_peer_clusters(log)
+    pip_conflicts = pip_conflict_clusters(log)
     lagged = kafka_lag_clusters(log)
     redis_oom = redis_oom_signals(log)
     elastic = elasticsearch_circuit_signals(log)
@@ -689,6 +719,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "permission_signals": denied,
             "segfault_signals": crashed,
             "npm_peer_clusters": peers,
+            "pip_conflict_clusters": pip_conflicts,
             "kafka_lag_clusters": lagged,
             "redis_oom_signals": redis_oom,
             "elasticsearch_circuit_signals": elastic,
@@ -754,6 +785,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "permission_signals": denied,
         "segfault_signals": crashed,
         "npm_peer_clusters": peers,
+        "pip_conflict_clusters": pip_conflicts,
         "kafka_lag_clusters": lagged,
         "redis_oom_signals": redis_oom,
         "elasticsearch_circuit_signals": elastic,

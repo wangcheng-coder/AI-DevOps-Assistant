@@ -15,6 +15,7 @@ from devops_assistant.analyze import (
     docker_oom_signals,
     panic_signals,
     npm_peer_clusters,
+    pip_conflict_clusters,
     segfault_signals,
     flaky_clusters,
     rate_limit_clusters,
@@ -688,6 +689,81 @@ Could not resolve dependencies
     quiet = analyze_log("all checks completed\nno error marker")
     assert quiet["npm_peer_clusters"] == []
     assert quiet["primary"] == "unknown"
+
+
+def test_pip_conflict_clusters_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+ResolutionImpossible: the user requested requests==1
+ResolutionImpossible: the user requested requests==1
+Could not find a version that satisfies the requirement bar
+token ghp_abcdefghijklmnopqrstuvwxyz123456 ResolutionImpossible: locked
+rm -rf /
+npm ERR! code ERESOLVE
+npm ERR! peer dep missing
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "unknown"
+    assert report["commands_executed"] is False
+    assert report["npm_peer_clusters"]
+    clusters = {item["keyword"]: item for item in report["pip_conflict_clusters"]}
+    assert list(clusters) == ["resolution-impossible", "no-matching-distribution"]
+    assert clusters["resolution-impossible"]["count"] == 3
+    assert clusters["no-matching-distribution"]["count"] == 1
+    assert clusters["resolution-impossible"]["samples"][0] == "ResolutionImpossible: the user requested requests==1"
+    blob = "\n".join(line for item in report["pip_conflict_clusters"] for line in item["samples"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "ERESOLVE" not in blob
+    assert "peer dep" not in blob
+    npm_only = analyze_log("npm ERR! code ERESOLVE\n")
+    assert npm_only["pip_conflict_clusters"] == []
+    assert npm_only["npm_peer_clusters"]
+    both = pip_conflict_clusters(
+        "ResolutionImpossible because Could not find a version that satisfies the requirement foo"
+    )
+    assert both == [
+        {
+            "keyword": "resolution-impossible",
+            "count": 1,
+            "samples": ["ResolutionImpossible because Could not find a version that satisfies the requirement foo"],
+        }
+    ]
+    quiet = analyze_log("all checks completed\nno marker")
+    assert quiet["pip_conflict_clusters"] == []
+    assert quiet["primary"] == "unknown"
+    jenkins = analyze_log("Could not find a version that satisfies the requirement demo", provider="jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["pip_conflict_clusters"] == [
+        {
+            "keyword": "no-matching-distribution",
+            "count": 1,
+            "samples": ["Could not find a version that satisfies the requirement demo"],
+        }
+    ]
+
+
+def test_api_returns_pip_conflict_clusters(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "pip.sqlite3")))
+    created = client.post(
+        "/api/diagnoses",
+        json={"log": "ResolutionImpossible: the user requested requests==1\nResolutionImpossible: the user requested requests==1\n"},
+    )
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["pip_conflict_clusters"] == [
+        {
+            "keyword": "resolution-impossible",
+            "count": 2,
+            "samples": ["ResolutionImpossible: the user requested requests==1"],
+        }
+    ]
 
 
 def test_api_returns_npm_peer_clusters(tmp_path):
