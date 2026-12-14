@@ -1,5 +1,9 @@
 # 变更记录
 
+## 0.1.19
+
+- 诊断结果增加 `permission_signals`：识别权限不足，包括 Permission denied、EACCES、EPERM、Access is denied 和 operation not permitted。这是规则命中，不改失败类别，也不执行日志里的命令。
+
 ## 0.1.18
 
 - 诊断结果增加 `dns_clusters`：按 ENOTFOUND 和域名解析失败归类日志。一条日志只计入最先匹配的一组。不改失败类别，也不执行日志里的命令。

@@ -7,6 +7,7 @@ from devops_assistant.analyze import (
     connection_refused_clusters,
     disk_signals,
     dns_clusters,
+    permission_signals,
     flaky_clusters,
     rate_limit_clusters,
     repeated_error_lines,
@@ -524,6 +525,60 @@ def test_api_returns_dns_clusters(tmp_path):
     assert created.json()["report"]["dns_clusters"] == [
         {"keyword": "name-resolution", "count": 2, "samples": ["NXDOMAIN"]}
     ]
+
+
+def test_permission_signals_do_not_change_category_or_run_commands(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("日志里的命令不应该被执行")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    log = """
+Permission denied
+Permission denied
+ERROR: token ghp_abcdefghijklmnopqrstuvwxyz123456 open /tmp/out: permission denied
+rm -rf /
+EACCES: permission denied, mkdir '/opt/data'
+Access is denied
+operation not permitted
+sudo: a password is required
+connect ECONNREFUSED 127.0.0.1:5432
+"""
+    report = analyze_log(log)
+    assert report["primary"] == "network"
+    assert report["commands_executed"] is False
+    assert report["dns_clusters"] == []
+    assert report["permission_signals"]["permission_denied"] is True
+    assert report["permission_signals"]["evidence"][0] == "Permission denied"
+    assert len(report["permission_signals"]["evidence"]) == 3
+    blob = "\n".join(report["permission_signals"]["evidence"])
+    assert "ghp_abcdefghijklmnopqrstuvwxyz123456" not in blob
+    assert "[REDACTED_TOKEN]" in blob
+    assert "rm -rf" not in blob
+    assert "ECONNREFUSED" not in blob
+    bare = permission_signals("filesystem permissions look fine\nEPERM\n")
+    assert bare["permission_denied"] is True
+    assert bare["evidence"] == ["EPERM"]
+    mixed = analyze_log("FAILED tests/test_order.py::test_total\nPermission denied\n")
+    assert mixed["primary"] == "test"
+    assert mixed["commands_executed"] is False
+    assert mixed["permission_signals"]["permission_denied"] is True
+    jenkins = analyze_log("Access is denied\n", "jenkins")
+    assert jenkins["primary"] == "unsupported"
+    assert jenkins["commands_executed"] is False
+    assert jenkins["permission_signals"]["permission_denied"] is True
+    quiet = analyze_log("all checks completed\nno error marker")
+    assert quiet["permission_signals"] == {"permission_denied": False, "evidence": []}
+    assert quiet["primary"] == "unknown"
+
+
+def test_api_returns_permission_signals(tmp_path):
+    client = TestClient(create_app(str(tmp_path / "permission.sqlite3")))
+    created = client.post("/api/diagnoses", json={"log": "Permission denied\nPermission denied\n"})
+    assert created.status_code == 200
+    assert created.json()["report"]["commands_executed"] is False
+    assert created.json()["report"]["primary"] == "unknown"
+    assert created.json()["report"]["permission_signals"]["permission_denied"] is True
+    assert created.json()["report"]["permission_signals"]["evidence"] == ["Permission denied"]
 
 
 def test_unknown_log_is_not_guessed():

@@ -302,6 +302,34 @@ def dns_clusters(log: str) -> list[dict]:
     ]
 
 
+PERMISSION_RE = re.compile(
+    r"(?i)(?:"
+    r"\bEACCES\b"
+    r"|\bEPERM\b"
+    r"|permission[- ]?denied"
+    r"|access is denied"
+    r"|operation not permitted"
+    r")"
+)
+
+
+def permission_signals(log: str) -> dict:
+    """识别权限不足。只读日志，不执行命令，也不改失败类别。"""
+    evidence: list[str] = []
+    seen: set[str] = set()
+    hit = False
+    for line in _log_lines(redact(_clip(log))):
+        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        if not PERMISSION_RE.search(normalized):
+            continue
+        hit = True
+        key = normalized.casefold()
+        if key not in seen and len(evidence) < 3:
+            seen.add(key)
+            evidence.append(normalized)
+    return {"permission_denied": hit, "evidence": evidence}
+
+
 def runtime_signals(log: str) -> dict:
     """识别内存耗尽和非零退出码。只读日志，不执行里面的命令，也不把命中写成已验证根因。"""
     oom_lines: list[str] = []
@@ -442,6 +470,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
     limited = rate_limit_clusters(log)
     refused = connection_refused_clusters(log)
     dns = dns_clusters(log)
+    denied = permission_signals(log)
     if provider not in SUPPORTED:
         return {
             "provider": provider,
@@ -465,6 +494,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             "rate_limit_clusters": limited,
             "connection_refused_clusters": refused,
             "dns_clusters": dns,
+            "permission_signals": denied,
         }
     categories = []
     rules = GITLAB_RULES if provider == "gitlab-ci" else RULES
@@ -521,6 +551,7 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
         "rate_limit_clusters": limited,
         "connection_refused_clusters": refused,
         "dns_clusters": dns,
+        "permission_signals": denied,
     }
 
 
