@@ -28,7 +28,7 @@ SUGGESTIONS = {
 COMMAND_RE = re.compile(r"(?im)^(?:\s*)(?:sudo|rm|curl|wget|bash|sh|powershell)\b.*$")
 FILE_RE = re.compile(r"([\w./-]+\.(?:py|java|ts|tsx|js|go|yml|yaml)):(\d+)")
 TRACE_RE = re.compile(r'File "([^"\n]+)", line (\d+)')
-ANNOTATION_RE = re.compile(r"::error(?:\s+file=([^,\s]+),line=(\d+)(?:,[^:]*)?)?::")
+ANNOTATION_RE = re.compile(r"::error[ \t]+([^\r\n]*?)::")
 TEST_RE = re.compile(r"(?m)^FAILED\s+([^\s]+)|([\w.]+Test)\.(\w+)")
 RULES = [
     ("test", "high", [r"There were test failures", r"^FAILED ", r"Tests run:[^\n]*?\b(?:Failures|Errors):\s*[1-9]\d*\b", r"AssertionError"]),
@@ -740,8 +740,10 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
             categories.append({"name": name, "severity": severity, "evidence": hits[:3], "certainty": "pattern"})
     files = [{"path": item[0], "line": int(item[1])} for item in FILE_RE.findall(redacted)[:20]]
     files.extend({"path": path, "line": int(line)} for path, line in TRACE_RE.findall(redacted)[:20])
-    for path, line in ANNOTATION_RE.findall(redacted):
-        if path and line:
+    for header in ANNOTATION_RE.findall(redacted):
+        fields = dict(part.split("=", 1) for part in header.split(",") if "=" in part)
+        path, line = fields.get("file"), fields.get("line", "")
+        if path and re.fullmatch(r"[0-9]{1,10}", line):
             files.append({"path": path, "line": int(line)})
     files = files[:20]
     tests = []
