@@ -797,27 +797,27 @@ def analyze_log(log: str, provider: str = "github-actions", error_limit: int = 5
 
 def correlate(records: list[dict]) -> list[dict]:
     """只按已记录的失败类别和测试名关联。未知结果不写成确定根因。"""
-    buckets: dict[tuple, list] = {}
+    buckets: dict[tuple, dict] = {}
     for record in records:
         primary = record.get("primary")
         if primary in (None, "unknown", "unsupported"):
             continue
         tests = record.get("tests") or [None]
         for name in tests:
-            buckets.setdefault((primary, name), []).append(record.get("id"))
+            buckets.setdefault((primary, name), {})[record.get("id")] = None
     groups = [
-        {"primary": primary, "test": test, "ids": ids, "certainty": "pattern"}
+        {"primary": primary, "test": test, "ids": list(ids), "certainty": "pattern"}
         for (primary, test), ids in buckets.items()
         if len(ids) >= 2
     ]
-    by_fingerprint: dict[str, list] = {}
+    by_fingerprint: dict[str, dict] = {}
     for record in records:
         digest = record.get("fingerprint")
         if not digest:
             continue
-        by_fingerprint.setdefault(digest, []).append(record.get("id"))
+        by_fingerprint.setdefault(digest, {})[record.get("id")] = None
     groups.extend(
-        {"fingerprint": digest, "ids": ids, "certainty": "pattern"}
+        {"fingerprint": digest, "ids": list(ids), "certainty": "pattern"}
         for digest, ids in by_fingerprint.items()
         if len(ids) >= 2
     )
