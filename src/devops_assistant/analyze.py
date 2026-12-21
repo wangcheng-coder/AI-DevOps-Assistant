@@ -78,7 +78,8 @@ def _github_error(line: str) -> bool:
         return True
     if "BUILD FAILURE" in stripped or "COMPILATION ERROR" in stripped:
         return True
-    return "Process completed with exit code" in stripped
+    status = re.search(r"\bProcess completed with exit code\s+(-?[0-9]+)\b", stripped)
+    return bool(status and status.group(1).lstrip("-0"))
 
 
 def _jenkins_failure(line: str) -> bool:
