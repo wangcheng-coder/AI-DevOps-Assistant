@@ -97,7 +97,7 @@ def _log_lines(log: str) -> list[str]:
     lines = []
     for raw in log.splitlines():
         line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
-        line = re.sub(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+", "", line).strip()
+        line = re.sub(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s+", "", line).strip()
         if line:
             lines.append(line)
     return lines
