@@ -219,11 +219,14 @@ def rate_limit_clusters(log: str) -> list[dict]:
     samples: dict[str, list[str]] = {name: [] for name, _pattern in RATE_FAMILIES}
     seen = {name: set() for name, _pattern in RATE_FAMILIES}
     for line in _log_lines(redact(_clip(log))):
-        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        normalized = re.sub(r"\s+", " ", line).strip()
         for name, pattern in RATE_FAMILIES:
-            if not pattern.search(normalized):
+            match = pattern.search(normalized)
+            if not match:
                 continue
             counts[name] += 1
+            start = max(0, match.end() - 240)
+            normalized = normalized[start:start + 240]
             key = normalized.casefold()
             if key not in seen[name] and len(samples[name]) < 3:
                 seen[name].add(key)
