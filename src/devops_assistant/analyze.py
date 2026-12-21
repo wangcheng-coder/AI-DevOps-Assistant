@@ -31,7 +31,7 @@ TRACE_RE = re.compile(r'File "([^"\n]+)", line (\d+)')
 ANNOTATION_RE = re.compile(r"::error(?:\s+file=([^,\s]+),line=(\d+)(?:,[^:]*)?)?::")
 TEST_RE = re.compile(r"(?m)^FAILED\s+([^\s]+)|([\w.]+Test)\.(\w+)")
 RULES = [
-    ("test", "high", [r"There were test failures", r"^FAILED ", r"Tests run:.*Failures: [1-9]", r"AssertionError"]),
+    ("test", "high", [r"There were test failures", r"^FAILED ", r"Tests run:[^\n]*?\b(?:Failures|Errors):\s*[1-9]\d*\b", r"AssertionError"]),
     ("build", "high", [r"COMPILATION ERROR", r"BUILD FAILURE", r"error: ", r"Could not compile"]),
     ("lint", "medium", [r"\beslint\b", r"\bruff\b", r"checkstyle", r"error TS\d+"]),
     ("dependency", "high", [r"Could not resolve dependencies", r"npm ERR! 404", r"ModuleNotFoundError", r"Could not find artifact"]),
