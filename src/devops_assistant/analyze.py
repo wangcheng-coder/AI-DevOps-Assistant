@@ -599,19 +599,18 @@ def repeated_error_lines(log: str, limit: int = 5) -> list[dict]:
     size = min(limit, 20)
     counts: dict[str, int] = {}
     first: dict[str, str] = {}
-    order: list[str] = []
     for line in _log_lines(redact(_clip(log))):
         if not _is_error_line(line):
             continue
-        normalized = re.sub(r"\s+", " ", line).strip()[:240]
+        normalized = re.sub(r"\s+", " ", line).strip()
         key = normalized.casefold()
         if key not in counts:
             counts[key] = 0
-            first[key] = normalized
-            order.append(key)
+            first[key] = normalized[:240]
         counts[key] += 1
-    repeated = [key for key in order if counts[key] >= 2]
-    repeated.sort(key=lambda key: (-counts[key], order.index(key)))
+    # Dictionaries retain first occurrence; stable sort preserves that order on ties.
+    repeated = [key for key in counts if counts[key] >= 2]
+    repeated.sort(key=counts.__getitem__, reverse=True)
     return [{"line": first[key], "count": counts[key]} for key in repeated[:size]]
 
 
