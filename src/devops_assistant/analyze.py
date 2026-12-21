@@ -192,9 +192,13 @@ def disk_signals(log: str) -> dict:
     seen: set[str] = set()
     hit = False
     for line in _log_lines(redact(_clip(log))):
-        normalized = re.sub(r"\s+", " ", line).strip()[:240]
-        if not DISK_RE.search(normalized):
+        normalized = re.sub(r"\s+", " ", line).strip()
+        match = DISK_RE.search(normalized)
+        if not match:
             continue
+        # Keep the matched signal in bounded evidence, even on long CI lines.
+        start = max(0, match.end() - 240)
+        normalized = normalized[start:start + 240]
         hit = True
         key = normalized.casefold()
         if key not in seen and len(evidence) < 3:
