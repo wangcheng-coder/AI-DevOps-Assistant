@@ -621,11 +621,11 @@ def failure_stage(log: str, provider: str) -> str | None:
         stack: list[str] = []
         last = None
         for line in lines:
-            if "##[endgroup]" in line:
+            if "##[endgroup]" in line or line == "::endgroup::":
                 if stack:
                     stack.pop()
                 continue
-            title = None
+            title = line.removeprefix("::group::") if line.startswith("::group::") else None
             for marker in ("##[group]", "##[section]"):
                 if marker in line:
                     title = line.split(marker, 1)[1]
