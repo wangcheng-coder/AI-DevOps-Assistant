@@ -84,11 +84,12 @@ def _github_error(line: str) -> bool:
 
 def _jenkins_failure(line: str) -> bool:
     lowered = line.lower()
+    status = re.search(r"\bscript returned exit code\s+(-?[0-9]+)\b", lowered)
     return (
         "marked build as failure" in lowered
         or "finished: failure" in lowered
         or line.startswith("ERROR:")
-        or "script returned exit code" in lowered
+        or bool(status and status.group(1).lstrip("-0"))
     )
 
 
